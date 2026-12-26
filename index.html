@@ -104,24 +104,43 @@
             justify-items: center;
             background-color: #200005;
         }
-        .images-center img,
-        .images-center video {
+        .tarjeta-media {
+            position: relative;
             width: 100%;
             height: 100%;
             border: 1px solid #ccc;
             background-color: #adadad;
             box-sizing: border-box;
-        }
-        .images-center img {
-            object-fit: cover;
+            overflow: hidden;
             cursor: pointer;
+        }
+        .tarjeta-media img,
+        .tarjeta-media video {
+            width: 100%;
+            height: 100%;
+            display: block;
             transition: transform 0.2s ease;
         }
-        .images-center img:hover {
+        .tarjeta-media img {
+            object-fit: cover;
+        }
+        .tarjeta-media video {
+            object-fit: contain;
+        }
+        .tarjeta-media:hover img,
+        .tarjeta-media:hover video {
             transform: scale(1.02);
         }
-        .images-center video {
-            object-fit: contain;
+        .badge-loop {
+            position: absolute;
+            right: 6px;
+            bottom: 6px;
+            background: rgba(0, 0, 0, 0.72);
+            color: #fff;
+            font-size: 11px;
+            padding: 2px 6px;
+            border-radius: 3px;
+            pointer-events: none;
         }
 
         /* Adaptación para pantallas medianas y celulares */
@@ -183,7 +202,7 @@
             display: flex;
         }
         .modal-content {
-            display: block;
+            display: none;
             width: auto;
             height: auto;
             max-width: calc(100vw - 64px);
@@ -194,6 +213,9 @@
             border-radius: 4px;
             box-shadow: 0 0 24px rgba(0, 0, 0, 0.7);
             image-orientation: from-image;
+        }
+        .modal-content.visible {
+            display: block;
         }
         .close {
             position: absolute;
@@ -249,6 +271,7 @@
 <div id="modal" class="modal">
     <span class="close">&times;</span>
     <img class="modal-content" id="img-modal" alt="Vista ampliada">
+    <video class="modal-content" id="video-modal" controls autoplay loop playsinline></video>
 </div>
 
 <!-- La galería se llena automáticamente desde el script de abajo -->
@@ -265,48 +288,170 @@
     // 1. Ruta de la carpeta donde guardas tus archivos
     const carpeta = "imagenes y videos/";
 
-    // 2. Lista de archivos: para añadir o quitar, solo agrega o borra líneas aquí
+    // 2. Lista de archivos: admite texto ("archivo.mp4") o { src: "archivo.mp4", poster: "portada.jpg" }
     const archivosPortafolio = [
-        "chili.webp",
-        "chapulin.webp",
-        "pelea.webp",
+        "chili.mp4",
+        "chapulin.mp4",
+        "pelea.mp4",
         "imagen10.jpg",
-        "snuppy.webp",
-        "fuego.webp"
+        "snuppy.mp4",
+        "fuego.mp4"
     ];
 
     const galeria = document.querySelector(".images-center");
     const modal = document.getElementById("modal");
     const modalImg = document.getElementById("img-modal");
+    const modalVideo = document.getElementById("video-modal");
     const btnCerrar = document.querySelector(".close");
 
-    // 3. Genera las imágenes y videos automáticamente
-    archivosPortafolio.forEach((archivo) => {
+    // Control de concurrencia: máximo 4 videos en bucle simultáneos en la cuadrícula
+    const MAX_VIDEOS_ACTIVOS = 4;
+    const videosVisibles = new Set();
+    const videosReproduciendo = new Set();
+    let prioridadManual = null;
+
+    function actualizarBadges() {
+        document.querySelectorAll(".tarjeta-media[data-es-video='true']").forEach((tarjeta) => {
+            const vid = tarjeta.querySelector("video");
+            const badge = tarjeta.querySelector(".badge-loop");
+            if (!vid || !badge) return;
+            badge.textContent = vid.paused ? "PAUSA" : "LOOP";
+        });
+    }
+
+    function sincronizarReproduccion() {
+        // 1. Sacar de reproducción los videos que ya no están visibles (excepto prioridad manual si sigue en pantalla)
+        for (const vid of Array.from(videosReproduciendo)) {
+            const sigueVisible = videosVisibles.has(vid);
+            const esPrioridad = vid === prioridadManual;
+            if (!sigueVisible && !esPrioridad) {
+                vid.pause();
+                videosReproduciendo.delete(vid);
+            }
+        }
+
+        // 2. Asegurar reproducción del video tocado/enfocado manualmente si está visible
+        if (prioridadManual && videosVisibles.has(prioridadManual)) {
+            if (!videosReproduciendo.has(prioridadManual) && videosReproduciendo.size >= MAX_VIDEOS_ACTIVOS) {
+                const candidato = Array.from(videosReproduciendo).find((v) => v !== prioridadManual);
+                if (candidato) {
+                    candidato.pause();
+                    videosReproduciendo.delete(candidato);
+                }
+            }
+            if (!videosReproduciendo.has(prioridadManual) && videosReproduciendo.size < MAX_VIDEOS_ACTIVOS) {
+                prioridadManual.play().catch(() => {});
+                videosReproduciendo.add(prioridadManual);
+            }
+        } else {
+            prioridadManual = null;
+        }
+
+        // 3. Rellenar cupos hasta MAX_VIDEOS_ACTIVOS con videos visibles en espera
+        for (const vid of videosVisibles) {
+            if (videosReproduciendo.size >= MAX_VIDEOS_ACTIVOS) break;
+            if (!videosReproduciendo.has(vid)) {
+                vid.play().catch(() => {});
+                videosReproduciendo.add(vid);
+            }
+        }
+
+        actualizarBadges();
+    }
+
+    // Observador para registrar qué videos entran o salen de pantalla
+    const observerVideos = new IntersectionObserver((entries) => {
+        entries.forEach((entry) => {
+            const vid = entry.target;
+            if (entry.isIntersecting) {
+                videosVisibles.add(vid);
+            } else {
+                videosVisibles.delete(vid);
+                if (vid === prioridadManual) {
+                    prioridadManual = null;
+                }
+            }
+        });
+        sincronizarReproduccion();
+    }, { threshold: 0.2 });
+
+    function abrirModal(esVideo, rutaCompleta, posterRuta) {
+        modalImg.classList.remove("visible");
+        modalVideo.classList.remove("visible");
+
+        if (esVideo) {
+            modalImg.src = "";
+            modalVideo.src = rutaCompleta;
+            if (posterRuta) modalVideo.poster = posterRuta;
+            modalVideo.classList.add("visible");
+            modalVideo.play().catch(() => {});
+        } else {
+            modalVideo.pause();
+            modalVideo.removeAttribute("src");
+            modalVideo.load();
+            modalImg.src = rutaCompleta;
+            modalImg.classList.add("visible");
+        }
+        modal.classList.add("activo");
+    }
+
+    // 3. Genera las tarjetas automáticamente
+    archivosPortafolio.forEach((item) => {
+        const esObjeto = typeof item === "object" && item !== null;
+        const archivo = esObjeto ? item.src : item;
+        const posterRuta = esObjeto && item.poster ? carpeta + item.poster : "";
         const rutaCompleta = carpeta + archivo;
         const esVideo = /\.(mp4|webm|ogg)$/i.test(archivo);
+
+        const tarjeta = document.createElement("div");
+        tarjeta.className = "tarjeta-media";
+        tarjeta.dataset.esVideo = esVideo ? "true" : "false";
 
         if (esVideo) {
             const video = document.createElement("video");
             video.src = rutaCompleta;
-            video.controls = true;
-            galeria.appendChild(video);
+            video.loop = true;
+            video.muted = true;
+            video.playsInline = true;
+            video.preload = "metadata";
+            if (posterRuta) video.poster = posterRuta;
+
+            const badge = document.createElement("span");
+            badge.className = "badge-loop";
+            badge.textContent = "PAUSA";
+
+            tarjeta.appendChild(video);
+            tarjeta.appendChild(badge);
+            observerVideos.observe(video);
+
+            // Al tocar/hacer scroll sobre el video, prioriza su reproducción (respetando el tope de 4)
+            tarjeta.addEventListener("pointerdown", () => {
+                prioridadManual = video;
+                videosVisibles.add(video);
+                sincronizarReproduccion();
+            });
         } else {
             const img = document.createElement("img");
             img.src = rutaCompleta;
             img.alt = archivo;
             img.loading = "lazy";
-            img.onclick = () => {
-                modalImg.src = rutaCompleta;
-                modal.classList.add("activo");
-            };
-            galeria.appendChild(img);
+            tarjeta.appendChild(img);
         }
+
+        tarjeta.onclick = () => abrirModal(esVideo, rutaCompleta, posterRuta);
+        galeria.appendChild(tarjeta);
     });
 
-    // 4. Cerrar modal (clic en la X, clic fuera o tecla Esc)
+    // 4. Cerrar modal y detener reproducción de video
     const cerrarModal = () => {
         modal.classList.remove("activo");
         modalImg.src = "";
+        modalImg.classList.remove("visible");
+        modalVideo.pause();
+        modalVideo.removeAttribute("src");
+        modalVideo.load();
+        modalVideo.classList.remove("visible");
+        sincronizarReproduccion();
     };
 
     btnCerrar.onclick = cerrarModal;
